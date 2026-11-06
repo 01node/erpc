@@ -925,6 +925,14 @@ export interface FailoverConfig {
    * other upstream failed with an error retryable toward the network.
    */
   onDefaultsExhausted?: boolean;
+  /**
+   * EmptyTriesNextFallback (01node): once a request escalated to the fallback
+   * tier, an empty answer from one fallback (eth_getLogs [], a zero balance)
+   * does not end it: the next fallback is asked, and the empty answer is
+   * returned only when every fallback gave it. A provider that load-balances
+   * over pruned nodes answers old eth_getLogs with [] now and then.
+   */
+  emptyTriesNextFallback?: boolean;
 }
 export interface CORSConfig {
   allowedOrigins: string[];

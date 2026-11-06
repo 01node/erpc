@@ -36,17 +36,26 @@ func upstreamPostForward_eth_getTransactionReceipt(
 	if re != nil || rs == nil || rs.IsObjectNull() || !rs.IsResultEmptyish() {
 		return rs, re
 	}
-	if hash, ok := shouldProbeNullReceipt(ctx, n, rq); ok && txMinedOn(ctx, u, hash) {
-		return rs, common.NewErrEndpointMissingData(
-			common.NewErrJsonRpcExceptionInternal(
-				0,
-				common.JsonRpcErrorMissingData,
-				"upstream returned a null receipt for a mined transaction",
-				nil,
-				map[string]interface{}{"method": "eth_getTransactionReceipt", "transactionHash": hash},
-			),
-			u,
-		)
+	if hash, ok := shouldProbeNullReceipt(ctx, n, rq); ok {
+		switch txStateOn(ctx, u, hash) {
+		case txMined:
+			return rs, common.NewErrEndpointMissingData(
+				common.NewErrJsonRpcExceptionInternal(
+					0,
+					common.JsonRpcErrorMissingData,
+					"upstream returned a null receipt for a mined transaction",
+					nil,
+					map[string]interface{}{"method": "eth_getTransactionReceipt", "transactionHash": hash},
+				),
+				u,
+			)
+		case txPending:
+		default:
+			// 01node: unknown to this upstream, or the side call failed.
+			if err := escalateUnknownTxLookup(n, u, "eth_getTransactionReceipt", hash); err != nil {
+				return rs, err
+			}
+		}
 	}
 	if isMethodInMarkEmptyList(n, "eth_gettransactionreceipt") {
 		return upstreamPostForward_markUnexpectedEmpty(ctx, u, rq, rs, re)
@@ -68,25 +77,39 @@ func shouldProbeNullReceipt(ctx context.Context, n common.Network, rq *common.No
 	return hash, hash != ""
 }
 
-// txMinedOn reports whether u has the transaction mined: its
-// eth_getTransactionByHash answers for this hash with a blockNumber.
-func txMinedOn(ctx context.Context, u common.Upstream, hash string) bool {
+type txState int
+
+const (
+	txNotChecked txState = iota // the side call failed
+	txUnknown                   // the upstream doesn't know the transaction
+	txPending
+	txMined
+)
+
+// txStateOn asks u for the transaction: mined (a blockNumber), pending, or
+// unknown to it.
+func txStateOn(ctx context.Context, u common.Upstream, hash string) txState {
 	tr, err := u.Forward(ctx, buildGetTransactionByHashRequest(hash), true, false)
 	if tr != nil {
 		defer tr.Release()
 	}
 	if err != nil || tr == nil {
-		return false
+		return txNotChecked
 	}
 	jrr, err := tr.JsonRpcResponse(ctx)
-	if err != nil || jrr == nil || jrr.Error != nil || jrr.IsResultEmptyish(ctx) {
-		return false
+	if err != nil || jrr == nil || jrr.Error != nil {
+		return txNotChecked
+	}
+	if jrr.IsResultEmptyish(ctx) {
+		return txUnknown
 	}
 	if h, err := jrr.PeekStringByPath(ctx, "hash"); err != nil || !strings.EqualFold(h, hash) {
-		return false
+		return txNotChecked
 	}
-	bn, err := jrr.PeekStringByPath(ctx, "blockNumber")
-	return err == nil && bn != ""
+	if bn, err := jrr.PeekStringByPath(ctx, "blockNumber"); err == nil && bn != "" {
+		return txMined
+	}
+	return txPending
 }
 
 // txHashParam returns the request's first param when it is a 32-byte hex

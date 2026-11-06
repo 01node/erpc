@@ -2137,6 +2137,17 @@ export interface EvmNetworkConfig {
    */
   emptyResultConfidence?: AvailbilityConfidence;
   /**
+   * EscalateUnknownTxLookups (01node) escalates a null by-hash lookup the
+   * answering upstream can't explain to the fallback tier, at most once per
+   * transaction hash per this duration: eth_getTransactionByHash, and
+   * eth_getTransactionReceipt when the upstream doesn't know the transaction
+   * (a pending one keeps its null). For nodes whose transaction index is
+   * pruned (geth keeps 2,350,000 blocks by default), where unknown cannot be
+   * told apart from too old. A hash is put on cooldown only when the fallback
+   * tier didn't know it either. 0 = off.
+   */
+  escalateUnknownTxLookups?: Duration;
+  /**
    * ShortCircuitFutureBlocks returns null for a numbered eth_getBlockByNumber
    * above the highest latest head across every upstream of the network
    * (regardless of selection policy, tier or syncing state), without

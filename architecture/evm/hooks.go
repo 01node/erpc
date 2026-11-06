@@ -86,6 +86,12 @@ func HandleNetworkPostForward(ctx context.Context, network common.Network, nq *c
 		return networkPostForward_eth_sendRawTransaction(ctx, network, nq, nr, re)
 	case "trace_filter", "arbtrace_filter":
 		return networkPostForward_trace_filter(ctx, network, nq, nr, re)
+	case "eth_gettransactionreceipt":
+		networkPostForward_markUnknownTxLookup(ctx, network, nq, "eth_getTransactionReceipt", nr, re)
+		return nr, re
+	case "eth_gettransactionbyhash":
+		networkPostForward_markUnknownTxLookup(ctx, network, nq, "eth_getTransactionByHash", nr, re)
+		return nr, re
 	default:
 		return nr, re
 	}
@@ -165,6 +171,14 @@ func HandleUpstreamPostForward(ctx context.Context, n common.Network, u common.U
 
 	case "trace_filter", "arbtrace_filter":
 		rs, validationErr = upstreamPostForward_trace_filter(ctx, n, u, rq, rs, re)
+
+	case "eth_gettransactionbyhash":
+		if shouldMarkEmpty {
+			rs, validationErr = upstreamPostForward_markUnexpectedEmpty(ctx, u, rq, rs, re)
+		}
+		if validationErr == nil {
+			rs, validationErr = upstreamPostForward_eth_getTransactionByHash(ctx, n, u, rq, rs)
+		}
 
 	case "eth_gettransactionreceipt":
 		rs, validationErr = upstreamPostForward_eth_getTransactionReceipt(ctx, n, u, rq, rs, re)

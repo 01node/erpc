@@ -82,6 +82,8 @@ const _realisticSvmConfig = createConfig({
             enforceBlockAvailability: false,
             // Advertise the highest slot any upstream reports.
             servedTip: { quorum: 1 },
+            // Opt in to proving skipped slots on the answering upstream.
+            probeSkippedSlots: true,
           },
         },
         {
@@ -203,6 +205,21 @@ createConfig({
           architecture: "svm",
           // @ts-expect-error — quorum is a count or "majority", not any string
           svm: { cluster: "mainnet-beta", servedTip: { quorum: "half" } },
+        },
+      ],
+    },
+  ],
+});
+
+createConfig({
+  projects: [
+    {
+      id: "bad-probe-type",
+      networks: [
+        {
+          architecture: "svm",
+          // @ts-expect-error — probeSkippedSlots is a boolean switch
+          svm: { cluster: "mainnet-beta", probeSkippedSlots: "on" },
         },
       ],
     },

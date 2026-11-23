@@ -269,6 +269,7 @@ All paths relative to `projects[*]`. "Default" = value after `SetDefaults`/`Appl
 | `upstreams[*].evm.blockAvailability.{lower,upper}.exactBlock` | `*int64` | nil | Fixed block bound. `probe` and `updateRate` must be unset/zero. |
 | `upstreams[*].evm.blockAvailability.{lower,upper}.probe` | enum | `""` → `blockHeader` | One of `blockHeader`, `eventLogs`, `callState`, `traceData`. Only relevant for `earliestBlockPlus`. |
 | `upstreams[*].evm.blockAvailability.{lower,upper}.updateRate` | Duration | `0` = freeze at first evaluation | Recompute cadence for `earliestBlockPlus` bounds. Ignored for `latestBlockMinus`. |
+| `upstreams[*].evm.blockAvailability.methods[*]` | list of `{matchMethod, lower, upper}` | nil = every method gets `lower`/`upper` | Per-method bounds, for a node that keeps state, receipts and blocks for different numbers of blocks. The first entry whose `matchMethod` (failsafe pattern syntax, `a\|b`, `*`) matches the request's method wins; a side it leaves out keeps the top-level one. `exactBlock` and `latestBlockMinus` only (no `earliestBlockPlus`/`probe`). Read wherever a bound decides for one request: the gate, the `eth_getLogs`/`trace_filter` range check, the boundary lane, consensus bounds and the empty-outside-retention waiver, and wrong-empty accounting. The served tip and the effective latest/finalized block keep the top-level `upper`. (<SourceLink file="common/config.go" lines="1579-1627" />) |
 | `upstreams[*].evm.nodeType` | enum | `""` → `"unknown"` | **Deprecated.** `full` synthesizes `blockAvailability.lower.latestBlockMinus: 128` if no explicit `blockAvailability` is set. Migrate to explicit `blockAvailability`. |
 | `upstreams[*].evm.maxAvailableRecentBlocks` | int64 | `0` | **Deprecated.** Synthesized as `blockAvailability.lower.latestBlockMinus: N` when `blockAvailability` is nil. Migrate to explicit `blockAvailability`. |
 | `upstreams[*].evm.getLogsAutoSplittingRangeThreshold` | int64 | `0` | Proactive `eth_getLogs` range splitting at upstream scope. Details in [getLogs splitting](/reference/evm/getlogs-splitting). |
@@ -961,6 +962,10 @@ SVM upstream gets its own slot/health poller automatically:
     upstream has a partial `svm` block and left the field unset. Copies are deep — two
     upstreams must not alias the same pointer. (<SourceLink file="common/defaults.go" lines="1850-1877" />)
 
+28. **`blockAvailability.methods` with no top-level bound** leaves the upstream unbounded
+    for every method no entry matches, and for the upstream-wide readers (served-tip
+    vote, effective latest block, the waiver's block-read confirmer). A method whose
+    effective `lower` ends above its `upper` fails open to unbounded, as the top level does.
 
 ### Observability
 

@@ -1228,6 +1228,33 @@ func (e *EvmUpstreamConfig) Validate(u *UpstreamConfig) error {
 
 // Validate block availability config
 func (c *EvmBlockAvailabilityConfig) Validate() error {
+	for i, m := range c.Methods {
+		if m == nil || m.MatchMethod == "" {
+			return fmt.Errorf("upstream.*.evm.blockAvailability.methods[%d].matchMethod is required", i)
+		}
+		if _, err := NewWildcardMatcher(m.MatchMethod); err != nil {
+			return fmt.Errorf("upstream.*.evm.blockAvailability.methods[%d].matchMethod is invalid: %w", i, err)
+		}
+		if m.Lower == nil && m.Upper == nil {
+			return fmt.Errorf("upstream.*.evm.blockAvailability.methods[%d] needs lower or upper", i)
+		}
+		for _, sb := range []struct {
+			side string
+			b    *EvmAvailabilityBoundConfig
+		}{{"lower", m.Lower}, {"upper", m.Upper}} {
+			side, b := sb.side, sb.b
+			if b == nil {
+				continue
+			}
+			// Earliest-block probes are scheduled for the top-level bounds only.
+			if b.EarliestBlockPlus != nil || b.Probe != "" {
+				return fmt.Errorf("upstream.*.evm.blockAvailability.methods[%d].%s takes exactBlock or latestBlockMinus only", i, side)
+			}
+			if err := b.Validate(); err != nil {
+				return fmt.Errorf("upstream.*.evm.blockAvailability.methods[%d].%s is invalid: %w", i, side, err)
+			}
+		}
+	}
 	if c.Lower != nil {
 		if err := c.Lower.Validate(); err != nil {
 			return fmt.Errorf("upstream.*.evm.blockAvailability.lower is invalid: %w", err)

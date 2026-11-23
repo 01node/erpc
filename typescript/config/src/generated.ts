@@ -1336,6 +1336,26 @@ export interface EvmQueryShimConfig {
 export interface EvmBlockAvailabilityConfig {
   lower?: EvmAvailabilityBoundConfig;
   upper?: EvmAvailabilityBoundConfig;
+  /**
+   * Methods gives the methods an entry matches their own bounds: a pruned
+   * node keeps state, receipts and blocks for different numbers of blocks.
+   * The first entry whose matchMethod matches the request's method wins;
+   * a side the entry leaves out keeps lower/upper above. exactBlock and
+   * latestBlockMinus only.
+   */
+  methods?: (EvmMethodBlockAvailabilityConfig | undefined)[];
+}
+/**
+ * EvmMethodBlockAvailabilityConfig is one entry of blockAvailability.methods.
+ */
+export interface EvmMethodBlockAvailabilityConfig {
+  /**
+   * MatchMethod is a method pattern, as in failsafe matchMethod
+   * ("eth_getLogs|eth_getBlockReceipts", "debug_trace*").
+   */
+  matchMethod: string;
+  lower?: EvmAvailabilityBoundConfig;
+  upper?: EvmAvailabilityBoundConfig;
 }
 /**
  * EvmBound represents a single bound definition.

@@ -3841,10 +3841,11 @@ func (n *Network) Forward(ctx context.Context, req *common.NormalizedRequest) (*
 				return true
 			}
 			// A miss outside the range an operator declared for this upstream
-			// (blockAvailability) is expected, never misbehavior. A request by
-			// block hash names no number, so a bounded upstream (a pruned full
-			// node) cannot be shown to have missed data it should hold.
-			minBound, maxBound := upstream.EvmBlockAvailabilityBounds()
+			// (blockAvailability, for this method) is expected, never
+			// misbehavior. A request by block hash names no number, so a
+			// bounded upstream (a pruned full node) cannot be shown to have
+			// missed data it should hold.
+			minBound, maxBound := upstream.EvmBlockAvailabilityBoundsFor(method)
 			if (minBound != math.MinInt64 || maxBound != math.MaxInt64) &&
 				(targetBlock <= 0 || targetBlock < minBound || targetBlock > maxBound) {
 				return true
@@ -4312,10 +4313,11 @@ func (n *Network) checkEvmUpstreamBlockAvailability(ctx context.Context, u commo
 	if !ok {
 		return nil, false
 	}
-	// Resolve the upstream's configured serving range (explicit blockAvailability
-	// lower/upper, or the legacy maxAvailableRecentBlocks lower bound). Unbounded on
-	// both sides means the upstream advertises no restriction → nothing to enforce.
-	minBound, maxBound := eu.EvmBlockAvailabilityBounds()
+	// Resolve the upstream's configured serving range for method (explicit
+	// blockAvailability lower/upper or its methods entry, or the legacy
+	// maxAvailableRecentBlocks lower bound). Unbounded on both sides means the
+	// upstream advertises no restriction → nothing to enforce.
+	minBound, maxBound := common.EvmBlockAvailabilityBoundsFor(eu, method)
 	if minBound == math.MinInt64 && maxBound == math.MaxInt64 {
 		return nil, false
 	}
@@ -4363,7 +4365,7 @@ func (n *Network) checkEvmUpstreamBlockAvailability(ctx context.Context, u commo
 	// refusal rule's retry takes the next.
 	var upper *common.EvmAvailabilityBoundConfig
 	if cfg := eu.Config(); cfg != nil && cfg.Evm != nil && cfg.Evm.BlockAvailability != nil {
-		upper = cfg.Evm.BlockAvailability.Upper
+		_, upper = cfg.Evm.BlockAvailability.ForMethod(method)
 	}
 	if maxBound != math.MaxInt64 && bn > maxBound && upper != nil && upper.LatestBlockMinus != nil {
 		head := n.requestHead(ctx, req)
@@ -4404,7 +4406,7 @@ func (n *Network) checkEvmUpstreamBlockAvailability(ctx context.Context, u commo
 //     reuses the wildcard slot instead of spawning an identical duplicate).
 //
 // The eligibility predicate mirrors checkUpstreamBlockAvailability's use of
-// EvmBlockAvailabilityBounds so the lane membership and the per-upstream
+// EvmBlockAvailabilityBoundsFor(method) so the lane membership and the per-upstream
 // availability gate never disagree about which upstreams can serve a block.
 func (n *Network) eligibleUpstreamIDsForBoundary(ctx context.Context, method string, req *common.NormalizedRequest) []string {
 	if n.cfg == nil || n.cfg.Architecture != common.ArchitectureEvm {
@@ -4436,10 +4438,11 @@ func (n *Network) eligibleUpstreamIDsForBoundary(ctx context.Context, method str
 	}
 	bounds := make([]upstreamBlockBounds, len(ups))
 	for i, u := range ups {
-		// EvmBlockAvailabilityBounds returns (MinInt64, MaxInt64) — i.e.
+		// EvmBlockAvailabilityBoundsFor returns (MinInt64, MaxInt64) — i.e.
 		// unbounded, hence always-eligible — for non-EVM or boundless
-		// upstreams, so no special-casing is needed here.
-		minBound, maxBound := u.EvmBlockAvailabilityBounds()
+		// upstreams, so no special-casing is needed here. Per method, as the
+		// gate reads it.
+		minBound, maxBound := u.EvmBlockAvailabilityBoundsFor(method)
 		bounds[i] = upstreamBlockBounds{id: u.Id(), min: minBound, max: maxBound}
 	}
 	return eligibleLane(bounds, bn)

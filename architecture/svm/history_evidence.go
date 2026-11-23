@@ -79,7 +79,7 @@ func (svmHistoryEvidence) UpstreamLatestBlock(u common.Upstream) int64 {
 	return latest
 }
 
-func (svmHistoryEvidence) UpstreamLowerBound(u common.Upstream) int64 {
+func (svmHistoryEvidence) UpstreamLowerBound(u common.Upstream, _ string) int64 {
 	lower, _ := ResolveDeclaredSlotBounds(u)
 	return lower
 }

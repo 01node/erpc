@@ -45,12 +45,12 @@ func (evmHistoryEvidence) UpstreamLatestBlock(u Upstream) int64 {
 	return eu.EvmEffectiveLatestBlock()
 }
 
-func (evmHistoryEvidence) UpstreamLowerBound(u Upstream) int64 {
+func (evmHistoryEvidence) UpstreamLowerBound(u Upstream, method string) int64 {
 	eu, ok := u.(EvmUpstream)
 	if !ok {
 		return math.MinInt64
 	}
-	lower, _ := eu.EvmBlockAvailabilityBounds()
+	lower, _ := EvmBlockAvailabilityBoundsFor(eu, method)
 	return lower
 }
 

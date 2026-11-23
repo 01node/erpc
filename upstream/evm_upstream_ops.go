@@ -141,7 +141,7 @@ func (u *Upstream) EvmAssertBlockAvailability(ctx context.Context, forMethod str
 	}
 
 	// Resolve configured availability bounds (min/max) and enforce before legacy logic
-	minBound, maxBound := u.EvmBlockAvailabilityBounds()
+	minBound, maxBound := u.EvmBlockAvailabilityBoundsFor(forMethod)
 	if minBound != math.MinInt64 && blockNumber < minBound {
 		telemetry.MetricUpstreamStaleLowerBound.WithLabelValues(
 			u.ProjectId,

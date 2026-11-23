@@ -56,8 +56,8 @@ func CheckBlockRangeAvailability(
 		// upstream holds toBlock once its head reaches toBlock plus that
 		// margin.
 		need := toBlock
-		minBound, maxBound := up.EvmBlockAvailabilityBounds()
-		if m := upperLatestMinus(up); m != nil {
+		minBound, maxBound := common.EvmBlockAvailabilityBoundsFor(up, method)
+		if m := upperLatestMinus(up, method); m != nil {
 			need, maxBound = toBlock+*m, toBlock
 		}
 		if toBlock >= minBound && toBlock <= maxBound && !common.EvmHeadReaches(up, statePoller.LatestBlock(), need) {
@@ -93,7 +93,7 @@ func CheckBlockRangeAvailability(
 	// read against the counter it refused a one-block range the wait had
 	// admitted.
 	if fromBlock > statePoller.LatestBlock() {
-		if minBound, _ := up.EvmBlockAvailabilityBounds(); fromBlock >= minBound {
+		if minBound, _ := common.EvmBlockAvailabilityBoundsFor(up, method); fromBlock >= minBound {
 			return nil
 		}
 	}
@@ -122,14 +122,14 @@ func CheckBlockRangeAvailability(
 	return nil
 }
 
-// upperLatestMinus is up's latestBlockMinus upper bound, nil when its
-// upper bound is none or of another kind.
-func upperLatestMinus(up common.Upstream) *int64 {
+// upperLatestMinus is up's latestBlockMinus upper bound for method, nil
+// when that upper bound is none or of another kind.
+func upperLatestMinus(up common.Upstream, method string) *int64 {
 	cfg := up.Config()
 	if cfg == nil || cfg.Evm == nil || cfg.Evm.BlockAvailability == nil {
 		return nil
 	}
-	if b := cfg.Evm.BlockAvailability.Upper; b != nil && b.ExactBlock == nil && b.EarliestBlockPlus == nil {
+	if _, b := cfg.Evm.BlockAvailability.ForMethod(method); b != nil && b.ExactBlock == nil && b.EarliestBlockPlus == nil {
 		return b.LatestBlockMinus
 	}
 	return nil

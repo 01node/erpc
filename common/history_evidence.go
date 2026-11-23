@@ -23,9 +23,9 @@ type HistoryEvidence interface {
 	// declared availability, or 0 when unknown.
 	UpstreamLatestBlock(u Upstream) int64
 
-	// UpstreamLowerBound is the lowest block u is declared to serve, or
-	// math.MinInt64 when unbounded.
-	UpstreamLowerBound(u Upstream) int64
+	// UpstreamLowerBound is the lowest block u is declared to serve for
+	// method ("" = upstream-wide), or math.MinInt64 when unbounded.
+	UpstreamLowerBound(u Upstream, method string) int64
 
 	// LookupSubject is the id a lookup request names (a tx hash, a block hash,
 	// a tx signature) when the method's answer names the block that holds

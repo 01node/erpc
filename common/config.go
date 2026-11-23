@@ -1623,6 +1623,50 @@ func (c *EvmQueryShimConfig) AllowsMethod(method string) bool {
 type EvmBlockAvailabilityConfig struct {
 	Lower *EvmAvailabilityBoundConfig `yaml:"lower,omitempty" json:"lower,omitempty"`
 	Upper *EvmAvailabilityBoundConfig `yaml:"upper,omitempty" json:"upper,omitempty"`
+	// Methods gives the methods an entry matches their own bounds: a pruned
+	// node keeps state, receipts and blocks for different numbers of blocks.
+	// The first entry whose matchMethod matches the request's method wins;
+	// a side the entry leaves out keeps lower/upper above. exactBlock and
+	// latestBlockMinus only.
+	Methods []*EvmMethodBlockAvailabilityConfig `yaml:"methods,omitempty" json:"methods,omitempty"`
+}
+
+// EvmMethodBlockAvailabilityConfig is one entry of blockAvailability.methods.
+type EvmMethodBlockAvailabilityConfig struct {
+	// MatchMethod is a method pattern, as in failsafe matchMethod
+	// ("eth_getLogs|eth_getBlockReceipts", "debug_trace*").
+	MatchMethod string                      `yaml:"matchMethod" json:"matchMethod"`
+	Lower       *EvmAvailabilityBoundConfig `yaml:"lower,omitempty" json:"lower,omitempty"`
+	Upper       *EvmAvailabilityBoundConfig `yaml:"upper,omitempty" json:"upper,omitempty"`
+}
+
+// ForMethod returns the lower and upper bounds that apply to method: the
+// first methods entry that matches it, each side it leaves out the
+// top-level one. An empty method, or one no entry matches, gets the
+// top-level bounds.
+func (c *EvmBlockAvailabilityConfig) ForMethod(method string) (lower, upper *EvmAvailabilityBoundConfig) {
+	if c == nil {
+		return nil, nil
+	}
+	lower, upper = c.Lower, c.Upper
+	if method == "" {
+		return lower, upper
+	}
+	for _, m := range c.Methods {
+		if m == nil {
+			continue
+		}
+		if ok, err := WildcardMatch(m.MatchMethod, method); err == nil && ok {
+			if m.Lower != nil {
+				lower = m.Lower
+			}
+			if m.Upper != nil {
+				upper = m.Upper
+			}
+			break
+		}
+	}
+	return lower, upper
 }
 
 func (c *EvmBlockAvailabilityConfig) Copy() *EvmBlockAvailabilityConfig {
@@ -1635,6 +1679,16 @@ func (c *EvmBlockAvailabilityConfig) Copy() *EvmBlockAvailabilityConfig {
 	}
 	if c.Upper != nil {
 		out.Upper = c.Upper.Copy()
+	}
+	for _, m := range c.Methods {
+		if m == nil {
+			continue
+		}
+		out.Methods = append(out.Methods, &EvmMethodBlockAvailabilityConfig{
+			MatchMethod: m.MatchMethod,
+			Lower:       m.Lower.Copy(),
+			Upper:       m.Upper.Copy(),
+		})
 	}
 	return out
 }

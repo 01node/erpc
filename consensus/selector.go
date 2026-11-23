@@ -200,7 +200,12 @@ func toEvalUpstreams(ups []common.Upstream, method string, finality common.DataF
 
 		// Block availability is EVM-specific; generic upstreams leave the range
 		// open (nil), so the eval's canServeBlock guard never short-circuits.
-		if ba, ok := up.(interface {
+		// Per method: the bounds the network's gate reads for this request.
+		if ba, ok := up.(common.EvmMethodBlockAvailability); ok {
+			if r := blockRange(ba.EvmBlockAvailabilityBoundsFor(method)); r != nil {
+				pu.BlockAvailability = r
+			}
+		} else if ba, ok := up.(interface {
 			EvmBlockAvailabilityBounds() (int64, int64)
 		}); ok {
 			if r := blockRange(ba.EvmBlockAvailabilityBounds()); r != nil {

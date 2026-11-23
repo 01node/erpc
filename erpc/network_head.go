@@ -1287,6 +1287,8 @@ func (n *Network) EvmAwaitRangeHolder(ctx context.Context, req *common.Normalize
 // holder before it Asks u (spec §6.4 range check).
 func (n *Network) holderAhead(req *common.NormalizedRequest, u common.Upstream, toBlock int64) bool {
 	tier := isFallbackTier(u)
+	// The range's method: its bounds, as the range check read them.
+	method, _ := req.Method()
 	for _, v := range req.Upstreams() {
 		if v == u || isFallbackTier(v) != tier {
 			continue
@@ -1295,7 +1297,7 @@ func (n *Network) holderAhead(req *common.NormalizedRequest, u common.Upstream, 
 		if !ok {
 			continue
 		}
-		if lo, hi := ev.EvmBlockAvailabilityBounds(); toBlock < lo || toBlock > hi {
+		if lo, hi := common.EvmBlockAvailabilityBoundsFor(ev, method); toBlock < lo || toBlock > hi {
 			continue
 		}
 		if h := n.reachedHead(v, 0); h > 0 && common.EvmHeadReaches(v, h, toBlock) && req.Untried(v) {

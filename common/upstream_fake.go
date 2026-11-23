@@ -244,13 +244,17 @@ func (u *FakeUpstream) EvmEffectiveFinalizedBlock() int64 {
 }
 
 func (u *FakeUpstream) EvmBlockAvailabilityBounds() (int64, int64) {
+	return u.EvmBlockAvailabilityBoundsFor("")
+}
+
+func (u *FakeUpstream) EvmBlockAvailabilityBoundsFor(method string) (int64, int64) {
 	cfg := u.Config()
 	if cfg == nil || cfg.Evm == nil || cfg.Evm.BlockAvailability == nil {
 		return math.MinInt64, math.MaxInt64
 	}
-	minVal, maxVal := int64(math.MinInt64), int64(math.MaxInt64)
-	minVal = fakeBoundValue(cfg.Evm.BlockAvailability.Lower, u.evmStatePoller, true)
-	maxVal = fakeBoundValue(cfg.Evm.BlockAvailability.Upper, u.evmStatePoller, false)
+	lower, upper := cfg.Evm.BlockAvailability.ForMethod(method)
+	minVal := fakeBoundValue(lower, u.evmStatePoller, true)
+	maxVal := fakeBoundValue(upper, u.evmStatePoller, false)
 	return minVal, maxVal
 }
 

@@ -1097,6 +1097,13 @@ func (u *Upstream) Forward(ctx context.Context, nrq *common.NormalizedRequest, b
 // (common.EvmHeadReaches) passes the upstream's headLagToleranceBlocks; its
 // vote and the ceiling pass 0 and keep the configured bound (spec §6.4).
 func (u *Upstream) resolveAvailabilityBounds(upperTolerance int64) (int64, int64) {
+	return u.resolveAvailabilityBoundsFor("", upperTolerance)
+}
+
+// resolveAvailabilityBoundsFor is resolveAvailabilityBounds with the
+// blockAvailability.methods bounds that apply to method ("" = the
+// upstream-wide lower/upper).
+func (u *Upstream) resolveAvailabilityBoundsFor(method string, upperTolerance int64) (int64, int64) {
 	cfg := u.Config()
 	if cfg == nil || cfg.Evm == nil {
 		return math.MinInt64, math.MaxInt64
@@ -1192,8 +1199,9 @@ func (u *Upstream) resolveAvailabilityBounds(upperTolerance int64) (int64, int64
 		return val
 	}
 
-	minVal := compute(cfg.Evm.BlockAvailability.Lower, true)
-	maxVal := compute(cfg.Evm.BlockAvailability.Upper, false)
+	lowerCfg, upperCfg := cfg.Evm.BlockAvailability.ForMethod(method)
+	minVal := compute(lowerCfg, true)
+	maxVal := compute(upperCfg, false)
 	// If both sides are finite and the computed range is invalid (min > max),
 	// fail-open for safety: treat as unbounded to avoid breaking production traffic.
 	if minVal != math.MinInt64 && maxVal != math.MaxInt64 && minVal > maxVal {
@@ -1251,6 +1259,12 @@ func (u *Upstream) EvmEffectiveFinalizedBlock() int64 {
 // is expected (block outside configured range) vs. a genuine wrong-empty misbehavior.
 func (u *Upstream) EvmBlockAvailabilityBounds() (int64, int64) {
 	return u.resolveAvailabilityBounds(common.EvmHeadLagTolerance(u))
+}
+
+// EvmBlockAvailabilityBoundsFor is EvmBlockAvailabilityBounds for one
+// method: its blockAvailability.methods entry, if any matches.
+func (u *Upstream) EvmBlockAvailabilityBoundsFor(method string) (int64, int64) {
+	return u.resolveAvailabilityBoundsFor(method, common.EvmHeadLagTolerance(u))
 }
 
 // assertUpstreamLowerBound checks if a full node can handle a block based on its lower bound.

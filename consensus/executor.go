@@ -1539,7 +1539,7 @@ func countFiniteAvailLowerBounds(analysis *consensusAnalysis, reqs []*common.Con
 				}
 				seen[id] = struct{}{}
 				matchingEmpties++
-				if ev.UpstreamLowerBound(r.Upstream) != math.MinInt64 {
+				if ev.UpstreamLowerBound(r.Upstream, analysis.method) != math.MinInt64 {
 					finite++
 				}
 			}
@@ -1676,7 +1676,7 @@ func emptyOutsideRetentionWaivedQuotas(analysis *consensusAnalysis, reqs []*comm
 		// back to chain-head depth when that preferred evidence is unavailable.
 		// A finite bound that places the requested block inside the served range
 		// is positive contradictory evidence — never override it with head depth.
-		proves, contradicts := availabilityBoundProofState(analysis.historyEvidence(), empties, reqBlock)
+		proves, contradicts := availabilityBoundProofState(analysis.historyEvidence(), analysis.method, empties, reqBlock)
 		if proves || (!contradicts && chainHeadProvesOutsideRetention(reqBlock, head, req.RetentionBlocks)) {
 			if waived == nil {
 				waived = make(map[*common.ConsensusRequiredParticipant]struct{}, len(reqs))
@@ -1740,7 +1740,7 @@ func anyEmptyOutsideRetentionAbstention(analysis *consensusAnalysis, reqs []*com
 //   - contradicts: at least one finite lower has reqBlock >= lower (in range)
 //
 // When neither (bounds unavailable), the caller may fall back to chain-head depth.
-func availabilityBoundProofState(ev common.HistoryEvidence, matching []*execResult, reqBlock *big.Int) (proves, contradicts bool) {
+func availabilityBoundProofState(ev common.HistoryEvidence, method string, matching []*execResult, reqBlock *big.Int) (proves, contradicts bool) {
 	if ev == nil || reqBlock == nil || len(matching) == 0 {
 		return false, false
 	}
@@ -1750,7 +1750,7 @@ func availabilityBoundProofState(ev common.HistoryEvidence, matching []*execResu
 		if r == nil || r.Upstream == nil {
 			return false, false
 		}
-		lower := ev.UpstreamLowerBound(r.Upstream)
+		lower := ev.UpstreamLowerBound(r.Upstream, method)
 		if lower == math.MinInt64 {
 			allFiniteProve = false
 			continue

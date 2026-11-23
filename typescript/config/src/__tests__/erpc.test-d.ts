@@ -193,6 +193,52 @@ const _scoreMultipliersConfig = createConfig({
   ],
 });
 
+/* ─────────────── 5d. Per-method blockAvailability bounds ──────────────── */
+
+const _methodBoundsConfig = createConfig({
+  projects: [
+    {
+      id: "pruned",
+      upstreams: [
+        {
+          endpoint: "http://localhost:8545",
+          evm: {
+            chainId: 1,
+            blockAvailability: {
+              lower: { latestBlockMinus: 1_000_000 },
+              methods: [
+                { matchMethod: "eth_call|eth_getBalance", lower: { latestBlockMinus: 128 } },
+                { matchMethod: "eth_getLogs", lower: { latestBlockMinus: 100_000 } },
+              ],
+            },
+          },
+        },
+      ],
+      networks: [{ architecture: "evm", evm: { chainId: 1 } }],
+    },
+  ],
+});
+
+createConfig({
+  projects: [
+    {
+      id: "pruned-missing-match",
+      upstreams: [
+        {
+          endpoint: "http://localhost:8545",
+          evm: {
+            chainId: 1,
+            blockAvailability: {
+              // @ts-expect-error — a methods entry needs matchMethod
+              methods: [{ lower: { latestBlockMinus: 128 } }],
+            },
+          },
+        },
+      ],
+    },
+  ],
+});
+
 /* ───────────────────────── 6. Upstream helpers + metrics ──────────────── */
 
 const _upstreamHelpers: SelectionPolicyEvalFunction = (upstreams) =>
@@ -376,6 +422,7 @@ const _reason: string | undefined = _standalonePredicate.policyReason;
 
 // Suppress "declared but never read" for the smoke values.
 void _realisticConfig;
+void _methodBoundsConfig;
 void _stringEvalFunc;
 void _customPredicateConfig;
 void _weightsByIdConfig;

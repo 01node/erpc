@@ -150,6 +150,27 @@ type EvmUpstream interface {
 	EvmBlockAvailabilityBounds() (int64, int64)
 }
 
+// EvmMethodBlockAvailability is the OPTIONAL, separately-asserted surface
+// for blockAvailability.methods: the bounds that apply to one method. Like
+// EvmStateProvenWriter it stays out of EvmUpstream so implementors outside
+// this repo keep satisfying it; EvmBlockAvailabilityBoundsFor falls back to
+// the upstream-wide bounds for one that lacks it.
+type EvmMethodBlockAvailability interface {
+	// EvmBlockAvailabilityBoundsFor is EvmBlockAvailabilityBounds for method;
+	// "" or a method no entry matches gets the upstream-wide bounds.
+	EvmBlockAvailabilityBoundsFor(method string) (int64, int64)
+}
+
+// EvmBlockAvailabilityBoundsFor returns the [min, max] block range u is
+// configured to serve method: its blockAvailability.methods entry when u
+// has one for it, else EvmBlockAvailabilityBounds.
+func EvmBlockAvailabilityBoundsFor(u EvmUpstream, method string) (int64, int64) {
+	if m, ok := u.(EvmMethodBlockAvailability); ok {
+		return m.EvmBlockAvailabilityBoundsFor(method)
+	}
+	return u.EvmBlockAvailabilityBounds()
+}
+
 // EvmStateProvenWriter is the OPTIONAL, separately-asserted surface the
 // integrity state prober records proofs through. The proven head is telemetry
 // (the state-proven block / proven-lag gauges), never a routing input.

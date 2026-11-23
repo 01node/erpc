@@ -83,7 +83,7 @@ func (e *executor) answerCannotProveOutsideRetention(ctx context.Context, analys
 			continue
 		}
 		any = true
-		proves, contradicts := availabilityBoundProofState(analysis.historyEvidence(), empties, claimed)
+		proves, contradicts := availabilityBoundProofState(analysis.historyEvidence(), analysis.method, empties, claimed)
 		if proves {
 			return false
 		}
@@ -111,8 +111,10 @@ func (e *executor) confirmAnswerBlock(ctx context.Context, analysis *consensusAn
 	}
 	ev := analysis.historyEvidence()
 	for _, u := range confirmers(analysis, e.agreeingResults(analysis, g), e.config.requiredParticipants) {
-		// A node declared not to serve the block cannot confirm it.
-		if ev.UpstreamLowerBound(u) > number {
+		// A node declared not to serve the block cannot confirm it. The
+		// probe is a block read, not the request's method: the
+		// upstream-wide bound.
+		if ev.UpstreamLowerBound(u, "") > number {
 			continue
 		}
 		probedId, subjects, ok := ev.ProbeBlock(ctx, u, number)

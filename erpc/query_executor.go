@@ -340,6 +340,20 @@ func queryShimSubMethods(req proto.Message) [][]string {
 	return sets
 }
 
+// servedSubMethods is, for each set, the first method of it u accepts.
+func servedSubMethods(u common.Upstream, sets [][]string) []string {
+	out := make([]string, 0, len(sets))
+	for _, set := range sets {
+		for _, m := range set {
+			if ok, err := u.ShouldHandleMethod(m); err == nil && ok {
+				out = append(out, m)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // servesAll reports whether u accepts one method of every set.
 func servesAll(u common.Upstream, sets [][]string) bool {
 	for _, set := range sets {
@@ -383,23 +397,30 @@ func (qe *EvmQueryExecutor) checkAvailability(ctx context.Context, p *queryPlan,
 
 	type window struct{ lo, hi int64 }
 	var windows []window
-	add := func(u common.Upstream) {
+	// An upstream's window is where it serves every method it is sent:
+	// the intersection of their bounds (blockAvailability.methods). An
+	// empty intersection covers no block.
+	add := func(u common.Upstream, methods []string) {
 		eu, ok := u.(common.EvmUpstream)
 		if !ok {
 			windows = append(windows, window{math.MinInt64, math.MaxInt64})
 			return
 		}
-		minBound, maxBound := eu.EvmBlockAvailabilityBounds()
-		windows = append(windows, window{minBound, maxBound})
+		w := window{math.MinInt64, math.MaxInt64}
+		for _, m := range methods {
+			minBound, maxBound := common.EvmBlockAvailabilityBoundsFor(eu, m)
+			w.lo, w.hi = max(w.lo, minBound), min(w.hi, maxBound)
+		}
+		windows = append(windows, w)
 	}
 	for _, u := range natives {
-		add(u)
+		add(u, []string{p.method})
 	}
 	if shimEnabled {
 		subMethods := queryShimSubMethods(p.req)
 		for _, u := range qe.network.upstreamsRegistry.GetNetworkUpstreams(ctx, qe.network.Id()) {
 			if servesAll(u, subMethods) {
-				add(u)
+				add(u, servedSubMethods(u, subMethods))
 			}
 		}
 	}

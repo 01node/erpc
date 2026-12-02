@@ -856,6 +856,75 @@ func (e *EvmStatePoller) FetchHeld(ctx context.Context, number uint64) common.He
 	return a
 }
 
+// ErrPushedNotServed: the node answered no block, or another block, for
+// a number it pushed; it may push a head before it serves it.
+var ErrPushedNotServed = errors.New("node serves no block yet for the number it pushed")
+
+// errNotAskable: the poller has no upstream or latest counter to ask for.
+var errNotAskable = errors.New("upstream not askable")
+
+// FetchPushed fetches block number, which the upstream pushed, for intake
+// to take as its streamed header in place of the push: a node whose pushes
+// carry hashes it does not hold still serves its canonical block by number
+// (spec §6.2). Unlike FetchHeld it delivers nothing: intake takes the
+// header once, dated at the push's receive time (§6.4). ErrPushedNotServed:
+// no block, or another number, came back.
+func (e *EvmStatePoller) FetchPushed(ctx context.Context, number uint64) (SourceHeader, error) {
+	if e.IsObjectNull() || !e.askable() || e.pollSrc.Load() == nil {
+		return SourceHeader{}, errNotAskable
+	}
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
+	b, err := e.fetchBlock(ctx, "0x"+strconv.FormatUint(number, 16), common.UpstreamPoliciesHeadAsk)
+	switch {
+	case err != nil:
+		return SourceHeader{}, err
+	case b.number == 0 || uint64(b.number) != number:
+		return SourceHeader{}, ErrPushedNotServed
+	case b.malformed != nil:
+		return SourceHeader{}, b.malformed
+	}
+	return b.header, nil
+}
+
+// HoldsBlock asks the upstream for the block with hash, by hash: whether
+// it answers one. By hash a node answers a side block it saw too (§6.8),
+// so no answer (null, or a missing-data error) for a hash it pushed itself
+// is a hash it never held.
+func (e *EvmStatePoller) HoldsBlock(ctx context.Context, hash [32]byte) (bool, error) {
+	if e.IsObjectNull() {
+		return false, errNotAskable
+	}
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
+	pr := common.NewNormalizedRequest([]byte(
+		fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"eth_getBlockByHash","params":["%s",false]}`, util.RandomID(), hexHash(hash)),
+	))
+	pr.SetDirectives(&common.RequestDirectives{UpstreamPolicies: common.UpstreamPoliciesHeadAsk})
+	resp, err := e.upstream.Forward(ctx, pr, true, false)
+	if resp != nil {
+		defer resp.Release()
+	}
+	// A node may say it holds no such block with an error ("block not
+	// found") instead of null; normalized, that is missing data: not held.
+	if common.HasErrorCode(err, common.ErrCodeEndpointMissingData) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	jrr, err := resp.JsonRpcResponse()
+	switch {
+	case err != nil:
+		return false, err
+	case jrr == nil:
+		return false, errors.New("no JSON-RPC response")
+	case jrr.Error != nil:
+		return false, jrr.Error
+	}
+	return !jrr.IsResultEmptyish(ctx), nil
+}
+
 // askable: the poller has a latest counter to Ask for.
 func (e *EvmStatePoller) askable() bool {
 	return e.latestBlockShared != nil

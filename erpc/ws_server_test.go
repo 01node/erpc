@@ -16,6 +16,7 @@ import (
 	"net/textproto"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2627,6 +2628,43 @@ func (c *mockChain) hashLocked(n int64) string {
 	return fmt.Sprintf("0x%048x%016x", c.branch[n], n)
 }
 
+// blockByHash is the block with hash, on the canonical branch or a side
+// branch a reorg replaced, as a node that saw it serves it by hash; nil
+// for a hash the chain never produced.
+func (c *mockChain) blockByHash(hash string) map[string]interface{} {
+	digits := strings.TrimPrefix(hash, "0x")
+	c.mu.Lock()
+	n := int64(-1)
+	for vn, v := range c.verified {
+		if v.hash == hash {
+			n = vn
+		}
+	}
+	if n < 0 && len(digits) == 64 {
+		if num, err := strconv.ParseInt(digits[48:], 16, 64); err == nil && num <= c.head {
+			_, verified := c.verified[num]
+			for b := int64(0); b <= c.branch[num]; b++ {
+				// Branch 0 of a verified height is its verified header.
+				if !(b == 0 && verified) && fmt.Sprintf("0x%048x%016x", b, num) == hash {
+					n = num
+				}
+			}
+		}
+	}
+	side := n >= 0 && hash != c.hashLocked(n)
+	parent := c.hashLocked(n - 1)
+	c.mu.Unlock()
+	switch {
+	case n < 0:
+		return nil
+	case !side:
+		return c.block(n)
+	}
+	h := mockHead(n)
+	h["hash"], h["parentHash"] = hash, parent
+	return h
+}
+
 // reorg replaces the top depth blocks with a new branch, adds a block on
 // it and tells every watcher; it returns the new head.
 func (c *mockChain) reorg(depth int64) int64 {
@@ -2932,6 +2970,49 @@ type mockWsVendor struct {
 	conns             map[*websocket.Conn]struct{}
 	// headsAsks are the newHeads subscribes, in arrival order.
 	headsAsks []mockHeadsAsk
+
+	// forgeHashes: newHeads pushes carry a hash no block has
+	// (mockForgedHash), their parentHash the canonical one, and the vendor
+	// answers no block for that hash, as a node that pushes hashes it does
+	// not hold.
+	forgeHashes atomic.Bool
+	// notFoundByHash: an eth_getBlockByHash for no block it has answers a
+	// "block not found" error instead of null, as some nodes do.
+	notFoundByHash atomic.Bool
+	// nullByHash and nullByNumber are how many of the next eth_getBlockByHash
+	// and numbered eth_getBlockByNumber requests answer null.
+	nullByHash, nullByNumber atomic.Int32
+	// byHashAsks counts eth_getBlockByHash requests, byHashFound those
+	// answered with a block; numberAsks the numbered eth_getBlockByNumber
+	// requests, by number.
+	byHashAsks, byHashFound atomic.Int64
+	numberAsks              map[int64]int
+}
+
+// mockForgedHash is the hash a forging vendor pushes for block n.
+func mockForgedHash(n int64) string {
+	return fmt.Sprintf("0xdead%044x%016x", 0, n)
+}
+
+// numberAsked is how many numbered eth_getBlockByNumber requests for n the
+// vendor answered.
+func (v *mockWsVendor) numberAsked(n int64) int {
+	v.pendingMu.Lock()
+	defer v.pendingMu.Unlock()
+	return v.numberAsks[n]
+}
+
+// takeNull reports whether this request answers null, using one of c.
+func takeNull(c *atomic.Int32) bool {
+	for {
+		n := c.Load()
+		if n <= 0 {
+			return false
+		}
+		if c.CompareAndSwap(n, n-1) {
+			return true
+		}
+	}
 }
 
 // mockHeadsAsk is one newHeads subscribe a vendor received: its socket
@@ -2989,7 +3070,7 @@ func (v *mockWsVendor) pushTx(hash string) {
 
 func newMockWsVendor(t *testing.T, chain *mockChain, configure func(v *mockWsVendor)) (*mockWsVendor, string) {
 	t.Helper()
-	v := &mockWsVendor{chain: chain, pendingSubs: make(map[string]*websocket.Conn), conns: make(map[*websocket.Conn]struct{})}
+	v := &mockWsVendor{chain: chain, pendingSubs: make(map[string]*websocket.Conn), conns: make(map[*websocket.Conn]struct{}), numberAsks: make(map[int64]int)}
 	v.pushing.Store(true)
 	if configure != nil {
 		configure(v)
@@ -3037,10 +3118,39 @@ func newMockWsVendor(t *testing.T, chain *mockChain, configure func(v *mockWsVen
 			case "eth_blockNumber":
 				reply["result"] = fmt.Sprintf("0x%x", first)
 			case "eth_getBlockByNumber":
-				if tag, _ := params[0].(string); v.staleRPC && tag == "latest" {
+				tag, _ := params[0].(string)
+				n, numbered := int64(0), false
+				if strings.HasPrefix(tag, "0x") {
+					if num, err := common.HexToInt64(tag); err == nil {
+						n, numbered = num, true
+						v.pendingMu.Lock()
+						v.numberAsks[n]++
+						v.pendingMu.Unlock()
+					}
+				}
+				switch {
+				case numbered && takeNull(&v.nullByNumber):
+					reply["result"] = nil
+				case v.staleRPC && tag == "latest":
 					reply["result"] = chain.block(first)
-				} else {
+				default:
 					reply["result"] = chain.answerBlock(params, v.refuseHeads, &v.latestPolls)
+				}
+			case "eth_getBlockByHash":
+				v.byHashAsks.Add(1)
+				hash, _ := params[0].(string)
+				// The blocks the chain produced, canonical or side; a
+				// forged hash is none of them.
+				reply["result"] = nil
+				if !takeNull(&v.nullByHash) {
+					if b := chain.blockByHash(hash); b != nil {
+						reply["result"] = b
+						v.byHashFound.Add(1)
+					}
+				}
+				if reply["result"] == nil && v.notFoundByHash.Load() {
+					delete(reply, "result")
+					reply["error"] = map[string]interface{}{"code": -32000, "message": "block not found for hash " + hash}
 				}
 			case "eth_unsubscribe":
 				if id, ok := params[0].(string); ok {
@@ -3100,10 +3210,14 @@ func newMockWsVendor(t *testing.T, chain *mockChain, configure func(v *mockWsVen
 							return
 						case n := <-heads:
 							if v.pushing.Load() {
+								b := chain.block(n)
+								if v.forgeHashes.Load() {
+									b["hash"] = mockForgedHash(n)
+								}
 								mockWriteJSON(conn, map[string]interface{}{
 									"jsonrpc": "2.0",
 									"method":  "eth_subscription",
-									"params":  map[string]interface{}{"subscription": subID, "result": chain.block(n)},
+									"params":  map[string]interface{}{"subscription": subID, "result": b},
 								})
 							}
 						}

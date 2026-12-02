@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"slices"
@@ -62,6 +63,11 @@ type networkIntake struct {
 	polls map[string]pollRecord
 	// counts are the header outcome counters, bound once each.
 	counts telemetry.CounterSet[headCount]
+
+	// pushMu guards pushes, each push source's own pushes as it pushed
+	// them (pushIntake.byNumber).
+	pushMu sync.Mutex
+	pushes map[string]*pushedHeads
 }
 
 // pollRecord is an upstream's last successful latest poll; since it, when
@@ -90,7 +96,7 @@ const rejectedKept = 64
 var primaryLeadAfter = util.NewDuration(60 * time.Second)
 
 func newNetworkIntake(nw *Network) *networkIntake {
-	return &networkIntake{nw: nw, last: make(map[string]votePath), streams: make(map[string]int64), streamingSince: make(map[string]time.Time), polls: make(map[string]pollRecord)}
+	return &networkIntake{nw: nw, last: make(map[string]votePath), streams: make(map[string]int64), streamingSince: make(map[string]time.Time), polls: make(map[string]pollRecord), pushes: make(map[string]*pushedHeads)}
 }
 
 // pushIntake is a push source's channel into intake: its headers are the
@@ -104,14 +110,213 @@ func (p pushIntake) Header(upstreamId string, raw json.RawMessage) {
 		return
 	}
 	at := time.Now()
-	if !p.header(upstreamId, sh, evm.HeaderStreamed, false, at) {
+	if p.byNumber(upstreamId, sh, at) {
 		return
 	}
-	if u := p.upstream(upstreamId); u != nil {
-		if poller, ok := u.EvmStatePoller().(*evm.EvmStatePoller); ok {
-			poller.Pushed(at)
+	if p.streamed(upstreamId, sh, at) {
+		p.remember(upstreamId, sh)
+	}
+}
+
+// streamed takes sh, which upstreamId pushed at at, as its stream; one
+// that passed intake meets the latest part of its polls (Pushed).
+func (p pushIntake) streamed(upstreamId string, sh evm.SourceHeader, at time.Time) (passed bool) {
+	if !p.header(upstreamId, sh, evm.HeaderStreamed, false, at) {
+		return false
+	}
+	if poller := p.poller(upstreamId); poller != nil {
+		poller.Pushed(at)
+	}
+	return true
+}
+
+// pushedHeads is what intake keeps of a push source's own pushes, to tell
+// a node whose pushes carry hashes it does not hold. last is its newest
+// push that passed intake (remember): a push intake rejected is owned by
+// its checks (spec §19 U8), so it is no evidence against the next one;
+// chained counts its remembered pushes whose parent was the one remembered
+// a number below, so a lookup answered after one counts no null; nulls are
+// its contradicting pushes in a row whose pushed hash it did not hold.
+// numberOnly: it was shown to, so each push counts only for its number,
+// and fetched is the highest number fetched or in flight since.
+type pushedHeads struct {
+	last       indexer.Cursor
+	chained    uint64
+	nulls      int
+	numberOnly bool
+	fetched    uint64
+}
+
+// pushNullsToDemote is how many contradicting pushes in a row, each one
+// whose pushed hash its node did not hold, make the node's pushes
+// number-only: a node that pushes hashes it does not hold does so every
+// block, a reorg on a node that drops side blocks once.
+const pushNullsToDemote = 2
+
+// pushedRetryAfter is how long a number-only fetch that came back with no
+// block waits for its one retry: a node may push a head before it serves
+// it.
+var pushedRetryAfter = util.NewDuration(250 * time.Millisecond)
+
+// byNumber checks sh, a push of upstreamId received at at, against its
+// last remembered push. A push whose parent is not the hash remembered one
+// number below
+// is a reorg or a hash the node does not hold; the node's own lookup of
+// that hash tells them apart (confirm). Once the node is shown not to hold
+// the hashes it pushes, its pushes count only for their numbers: each
+// number above the last is fetched from it, and the canonical block it
+// serves is taken as the push (fetchPushed); true: sh was taken so. The
+// lookup and the fetch run on their own goroutines: a request over the
+// socket waits on an answer only its read goroutine, which calls this,
+// reads.
+func (p pushIntake) byNumber(upstreamId string, sh evm.SourceHeader, at time.Time) bool {
+	cur := sh.Cursor()
+	p.pushMu.Lock()
+	h := p.pushes[upstreamId]
+	if h == nil {
+		h = &pushedHeads{}
+		p.pushes[upstreamId] = h
+	}
+	if h.numberOnly {
+		fetch := cur.Number > h.fetched
+		if fetch {
+			h.fetched = cur.Number
+		}
+		p.pushMu.Unlock()
+		if fetch {
+			p.goSafe("network-intake-pushed-fetch", func() { p.fetchPushed(upstreamId, cur.Number, at) })
+		}
+		return true
+	}
+	prev, chained := h.last, h.chained
+	p.pushMu.Unlock()
+	contradicts := prev.Number != 0 && cur.Number == prev.Number+1 && sh.Parent() != prev.Hash
+	if contradicts {
+		p.goSafe("network-intake-push-confirm", func() { p.confirm(upstreamId, prev, chained) })
+	}
+	return false
+}
+
+// remember notes sh, a push of upstreamId that passed intake, as the push
+// the next one is checked against (byNumber); one whose parent is the push
+// remembered a number below chains, and ends a run of nulls.
+func (p pushIntake) remember(upstreamId string, sh evm.SourceHeader) {
+	cur := sh.Cursor()
+	p.pushMu.Lock()
+	defer p.pushMu.Unlock()
+	h := p.pushes[upstreamId]
+	if h == nil || h.numberOnly {
+		return
+	}
+	if prev := h.last; prev.Number != 0 && cur.Number == prev.Number+1 && sh.Parent() == prev.Hash {
+		h.chained++
+		h.nulls = 0
+	}
+	h.last = cur
+}
+
+// confirm asks upstreamId for prev, a block it pushed that its next push
+// contradicts, by hash. Found, or no answer, changes nothing: a reorg, or
+// no evidence. Not found: the node does not hold a hash it pushed itself;
+// pushNullsToDemote of those in a row, with no remembered push chained
+// since the contradiction (chained), make its pushes number-only for the life of the
+// process.
+func (p pushIntake) confirm(upstreamId string, prev indexer.Cursor, chained uint64) {
+	poller := p.poller(upstreamId)
+	if poller == nil {
+		return
+	}
+	held, err := poller.HoldsBlock(p.ctx(), prev.Hash)
+	if err != nil {
+		p.nw.logger.Debug().Err(err).Str("upstreamId", upstreamId).Uint64("number", prev.Number).
+			Msg("could not look up a pushed block its next push contradicts")
+		return
+	}
+	p.pushMu.Lock()
+	h := p.pushes[upstreamId]
+	demoted := false
+	switch {
+	case h == nil || h.numberOnly || h.chained != chained:
+	case held:
+		h.nulls = 0
+	default:
+		h.nulls++
+		if h.nulls >= pushNullsToDemote {
+			h.numberOnly, h.fetched, demoted = true, h.last.Number, true
 		}
 	}
+	p.pushMu.Unlock()
+	if demoted {
+		p.nw.logger.Warn().Str("upstreamId", upstreamId).Uint64("number", prev.Number).
+			Str("hash", fmt.Sprintf("0x%x", prev.Hash)).
+			Msg("upstream does not hold the block hashes it pushes; from now on its pushes count only for their numbers, each block fetched by number")
+	}
+}
+
+// fetchPushed fetches number, which upstreamId pushed at at, from it and
+// takes the canonical block as the push, dated at at (spec §6.4). A
+// number it serves no block for yet is asked once more after
+// pushedRetryAfter, then dropped: its next push or poll moves its head,
+// and the pushed header is never taken.
+func (p pushIntake) fetchPushed(upstreamId string, number uint64, at time.Time) {
+	poller := p.poller(upstreamId)
+	if poller == nil {
+		return
+	}
+	ctx := p.ctx()
+	for retried := false; ; retried = true {
+		sh, err := poller.FetchPushed(ctx, number)
+		if err == nil {
+			p.streamed(upstreamId, sh, at)
+			return
+		}
+		if retried || !errors.Is(err, evm.ErrPushedNotServed) {
+			p.nw.logger.Debug().Err(err).Str("upstreamId", upstreamId).Uint64("number", number).
+				Msg("dropping a pushed number: its block was not fetched")
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(pushedRetryAfter.Load()):
+		}
+	}
+}
+
+// poller is upstreamId's state poller; nil when it has none.
+func (in *networkIntake) poller(upstreamId string) *evm.EvmStatePoller {
+	if u := in.upstream(upstreamId); u != nil {
+		if poller, ok := u.EvmStatePoller().(*evm.EvmStatePoller); ok && !poller.IsObjectNull() {
+			return poller
+		}
+	}
+	return nil
+}
+
+// ctx is the network's app context, for intake's own requests.
+func (in *networkIntake) ctx() context.Context {
+	if in.nw.appCtx == nil {
+		return context.Background()
+	}
+	return in.nw.appCtx
+}
+
+// goSafe runs f on its own goroutine, counting and logging a panic.
+func (in *networkIntake) goSafe(scope string, f func()) {
+	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				telemetry.MetricUnexpectedPanicTotal.WithLabelValues(
+					scope,
+					fmt.Sprintf("project:%s network:%s", in.nw.projectId, in.nw.networkId),
+					common.ErrorFingerprint(rec),
+				).Inc()
+				in.nw.logger.Error().Interface("panic", rec).Str("stack", string(debug.Stack())).
+					Msg("unexpected panic in network intake")
+			}
+		}()
+		f()
+	}()
 }
 
 // PushSource is evm.PollIntake's: whether upstreamId pushes its heads now
@@ -535,6 +740,9 @@ func (in *networkIntake) forget(upstreamId string) {
 	delete(in.streams, upstreamId)
 	delete(in.streamingSince, upstreamId)
 	delete(in.polls, upstreamId)
+	in.pushMu.Lock()
+	delete(in.pushes, upstreamId)
+	in.pushMu.Unlock()
 }
 
 // reported reports whether a source header of upstreamId was accepted.

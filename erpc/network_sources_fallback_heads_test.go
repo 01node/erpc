@@ -14,9 +14,10 @@ import (
 
 // fallbackHeadsServer runs one network with failover on: a primary wss
 // source that pushes from init, and a tier:fallback wss source at its
-// default (onDemand). onDemand sets failover.onDemandFallbackHeads. It
+// default (onDemand). onDemand sets failover.onDemandFallbackHeads;
+// configure, if set, configures the primary's vendor. It
 // returns once the primary leads, before any client subscribes.
-func fallbackHeadsServer(t *testing.T, onDemand bool) (primary, fallback *mockWsVendor, nw *Network, addr string) {
+func fallbackHeadsServer(t *testing.T, onDemand bool, configure func(v *mockWsVendor)) (primary, fallback *mockWsVendor, nw *Network, addr string) {
 	t.Helper()
 	setupGock()
 	t.Cleanup(util.ResetGock)
@@ -28,7 +29,7 @@ func fallbackHeadsServer(t *testing.T, onDemand bool) (primary, fallback *mockWs
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	go chain.run(ctx, 150*time.Millisecond)
-	primary, primaryURL := newMockWsVendor(t, chain, nil)
+	primary, primaryURL := newMockWsVendor(t, chain, configure)
 	fallback, fallbackURL := newMockWsVendor(t, chain, nil)
 
 	fb := sourceUpstream("ws-fallback", fallbackURL, "")
@@ -62,7 +63,7 @@ func fallbackHeadsLive(nw *Network, v *mockWsVendor) bool {
 // closed, or its pushed head is older than W), and lets go again once a
 // primary has streamed for primaryLeadAfter.
 func TestSourceReconciler_FallbackHeadsOnDemand(t *testing.T) {
-	primary, fallback, nw, addr := fallbackHeadsServer(t, true)
+	primary, fallback, nw, addr := fallbackHeadsServer(t, true, nil)
 
 	client := dialWs(t, addr)
 	defer client.Close()
@@ -93,7 +94,7 @@ func TestSourceReconciler_FallbackHeadsOnDemand(t *testing.T) {
 // Without the option, a fallback-tier wss source pushes newHeads whenever a
 // client needs every block, whether or not a primary leads (spec §5.2).
 func TestSourceReconciler_FallbackHeadsWithoutOption(t *testing.T) {
-	_, fallback, nw, addr := fallbackHeadsServer(t, false)
+	_, fallback, nw, addr := fallbackHeadsServer(t, false, nil)
 	assert.Zero(t, fallback.subscribes.Load(), "no demand yet: an onDemand fallback has no subscription")
 
 	client := dialWs(t, addr)
